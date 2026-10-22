@@ -8,9 +8,9 @@ The red line lives on body and heading paragraphs, not on Normal or the
 document defaults, so a table inserted later keeps indent 0.
 Tables: Times New Roman 12, single spacing, no indents; header row centered.
 A table is exactly as wide as the text block, indent 0, edges flush with the text.
-Caption before a table, left, no indent: «Таблица N. – Название»
+Caption before a table, left, no indent: «Таблица N – Название»
 Caption under a figure, centered, no indent: «Рис. N – Название»
-The dash in both captions is U+2013. A period follows the table number only.
+The dash in both captions is U+2013. Neither number is followed by a period.
 One blank body line above and below each table or figure, not between a
 caption and its object, and not doubled between two objects.
 """
@@ -72,7 +72,7 @@ FIGURE_CAPTION_RE = re.compile(
     rf")$",
     re.IGNORECASE | re.DOTALL,
 )
-TABLE_OUT_RE = re.compile(rf"^Таблица (\d+)\.(?: {EN_DASH} .+)?$")
+TABLE_OUT_RE = re.compile(rf"^Таблица (\d+)(?: {EN_DASH} .+)?$")
 FIGURE_OUT_RE = re.compile(rf"^Рис\. (\d+)(?: {EN_DASH} .+)?$")
 HEADING_RE = re.compile(r"^(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$")
 LIST_RE = re.compile(r"^([ \t]*)([-*+]|\d{1,9}[.)])[ \t]+(.*)$")
@@ -352,21 +352,17 @@ def configure_document(document) -> dict:
         line_twips=BODY_LINE,
         first_indent=Cm(0),
     )
+    normal_ind = normal.element.find(qn("w:pPr")).find(qn("w:ind"))
+    if normal_ind is not None:
+        normal_ind.getparent().remove(normal_ind)
 
     defaults = document.styles.element.find(qn("w:docDefaults"))
     polish_rpr(defaults.find(qn("w:rPrDefault")).find(qn("w:rPr")), 14, bold=False, italic=False)
     default_pPr = defaults.find(qn("w:pPrDefault")).find(qn("w:pPr"))
     force_spacing(default_pPr, BODY_LINE)
-    ind = default_pPr.find(qn("w:ind"))
-    if ind is None:
-        ind = OxmlElement("w:ind")
-        default_pPr.append(ind)
-    if qn("w:hanging") in ind.attrib:
-        del ind.attrib[qn("w:hanging")]
-    ind.set(qn("w:left"), "0")
-    ind.set(qn("w:right"), "0")
-    if qn("w:firstLine") in ind.attrib:
-        del ind.attrib[qn("w:firstLine")]
+    default_ind = default_pPr.find(qn("w:ind"))
+    if default_ind is not None:
+        default_pPr.remove(default_ind)
     jc = default_pPr.find(qn("w:jc"))
     if jc is None:
         jc = OxmlElement("w:jc")
@@ -482,8 +478,8 @@ def title_from_alt(alt: str) -> str:
 def format_table_caption(number: int, title: str) -> str:
     title = re.sub(r"\s+", " ", title).strip()
     if title:
-        return f"Таблица {number}. {EN_DASH} {title}"
-    return f"Таблица {number}."
+        return f"Таблица {number} {EN_DASH} {title}"
+    return f"Таблица {number}"
 
 
 def format_figure_caption(number: int, title: str) -> str:
@@ -1257,23 +1253,34 @@ def place_before(parent, element, tags: tuple[str, ...]) -> None:
     parent.append(element)
 
 
+CELL_MARGIN_TWIPS = 108
+
+
 def set_table_width(table, content_width) -> None:
-    table.autofit = True
+    # Word draws the border left of the caption by the left cell margin when
+    # the indent is 0. A positive indent of that same margin puts the border
+    # on the text edge. Width stays equal to the text block.
+    table.autofit = False
     tblPr = table._tbl.tblPr
+    total = int(Emu(int(content_width)).twips)
     tbl_w = tblPr.find(qn("w:tblW"))
     if tbl_w is None:
         tbl_w = OxmlElement("w:tblW")
         place_before(tblPr, tbl_w, ("w:jc", "w:tblInd", "w:tblBorders", "w:tblLayout", "w:tblLook"))
-    tbl_w.set(qn("w:w"), "5000")
-    tbl_w.set(qn("w:type"), "pct")
+    tbl_w.set(qn("w:w"), str(total))
+    tbl_w.set(qn("w:type"), "dxa")
+    jc = tblPr.find(qn("w:jc"))
+    if jc is None:
+        jc = OxmlElement("w:jc")
+        place_before(tblPr, jc, ("w:tblInd", "w:tblBorders", "w:tblLayout", "w:tblCellMar", "w:tblLook"))
+    jc.set(qn("w:val"), "left")
     ind = tblPr.find(qn("w:tblInd"))
     if ind is None:
         ind = OxmlElement("w:tblInd")
         place_before(tblPr, ind, ("w:tblBorders", "w:shd", "w:tblLayout", "w:tblCellMar", "w:tblLook"))
-    ind.set(qn("w:w"), "0")
+    ind.set(qn("w:w"), str(CELL_MARGIN_TWIPS))
     ind.set(qn("w:type"), "dxa")
     columns = list(table.columns)
-    total = int(Emu(int(content_width)).twips)
     base, extra = divmod(total, len(columns))
     for index, column in enumerate(columns):
         width = Twips(base + (1 if index < extra else 0))
@@ -1811,13 +1818,16 @@ def verify_table(table, problems: list[str], index: int, content_width) -> None:
     tbl_w = None if tblPr is None else tblPr.find(qn("w:tblW"))
     actual_w = None if tbl_w is None else tbl_w.get(qn("w:w"))
     actual_type = None if tbl_w is None else tbl_w.get(qn("w:type"))
-    if actual_type != "pct" or actual_w != "5000":
-        problems.append(f"{where}: ширина {actual_w}/{actual_type}, ожидалась 5000/pct")
+    content_twips = int(Emu(int(content_width)).twips)
+    if actual_type != "dxa" or actual_w != str(content_twips):
+        problems.append(f"{where}: ширина {actual_w}/{actual_type}, ожидалась {content_twips}/dxa")
+    layout = None if tblPr is None else tblPr.find(qn("w:tblLayout"))
+    if layout is None or layout.get(qn("w:type")) != "fixed":
+        problems.append(f"{where}: раскладка не фиксированная")
     ind = None if tblPr is None else tblPr.find(qn("w:tblInd"))
     actual_ind = None if ind is None else ind.get(qn("w:w"))
-    if actual_ind not in {None, "0"}:
-        problems.append(f"{where}: отступ {actual_ind}, ожидался 0")
-    content_twips = int(Emu(int(content_width)).twips)
+    if actual_ind != str(CELL_MARGIN_TWIPS):
+        problems.append(f"{where}: отступ {actual_ind}, ожидался {CELL_MARGIN_TWIPS}")
     grid = table._tbl.find(qn("w:tblGrid"))
     grid_sum = 0 if grid is None else sum(int(col.get(qn("w:w")) or 0) for col in grid.findall(qn("w:gridCol")))
     if grid_sum != content_twips:
