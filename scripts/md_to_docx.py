@@ -1,18 +1,29 @@
-"""Convert Markdown to a Word document with a fixed academic layout.
+"""Convert Markdown to a Word document with UrFU / GOST 7.32-2017 layout.
 
 Body: Times New Roman 14, regular, black, justified, first line 1.25 cm,
-spacing before/after 0, line spacing exactly 1.5 (Word: «1,5 строки»).
-Headings: Times New Roman 14 bold, black, left, first line 1.25 cm.
-Margins: top 2 cm, bottom 2 cm, left 3 cm, right 1.5 cm.
-The red line lives on body and heading paragraphs, not on Normal or the
+spacing before/after 0, line spacing 1.5 (Word: «1,5 строки»).
+Heading 1: Times New Roman 14 bold, uppercase, centered, no first-line indent.
+Each heading 1 after the first body block starts a new page.
+Heading 2: Times New Roman 14 bold, first line 1.25 cm, left.
+Headings 3-6: Times New Roman 14 italic, first line 1.25 cm, left.
+No heading ends with a period. Hyphenation is off.
+Margins: top 2 cm, bottom 2 cm, left 3 cm, right 1.5 cm. A4.
+Page number: Arabic, centered in the footer, no period, from the first page.
+The red line lives on body paragraphs and headings 2-6, not on Normal or the
 document defaults, so a table inserted later keeps indent 0.
-Tables: Times New Roman 12, single spacing, no indents; header row centered.
-A table is exactly as wide as the text block, indent 0, edges flush with the text.
-Caption before a table, left, no indent: «Таблица N – Название»
-Caption under a figure, centered, no indent: «Рис. N – Название»
+Tables: Times New Roman 12, single spacing, no indents. Header row centered.
+The first column of the body is left. A table is exactly as wide as the text.
+Caption before a table, left, no indent, 14 pt, single spacing:
+«Таблица N – Название»
+Caption under a figure, centered, no indent, 12 pt, single spacing:
+«Рисунок N – Название»
 The dash in both captions is U+2013. Neither number is followed by a period.
-One blank body line above and below each table or figure, not between a
-caption and its object, and not doubled between two objects.
+A hyphen with a space before the next word becomes an en dash (U+2013), the
+same sign Word inserts for " - ". A hyphen inside a word stays a hyphen.
+An em dash (U+2014, U+2015) also becomes U+2013.
+Multiplication dots (U+00B7, U+22C5, U+2219) and U+00D7 become "*".
+The caption sits against its object. No blank line is inserted around it.
+Lists: first line 1.25 cm. Marker is U+2013 or «1)».
 """
 
 from __future__ import annotations
@@ -28,7 +39,7 @@ try:
     from docx import Document
     from docx.enum.style import WD_STYLE_TYPE
     from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT
-    from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_LINE_SPACING, WD_TAB_ALIGNMENT
+    from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_LINE_SPACING
     from docx.image.image import Image as DocxImage
     from docx.oxml import OxmlElement
     from docx.oxml.ns import qn
@@ -43,6 +54,17 @@ except ImportError:
 FONT_NAME = "Times New Roman"
 EN_DASH = "\u2013"
 FIRST_LINE_TWIPS = str(int(Cm(1.25).twips))
+TYPO_TABLE = str.maketrans({
+    "\u2014": EN_DASH,
+    "\u2015": EN_DASH,
+    "\u00B7": "*",
+    "\u22C5": "*",
+    "\u2219": "*",
+    "\u00D7": "*",
+    "\u2715": "*",
+})
+# A hyphen that is not inside a word: Word turns " - " into an en dash.
+STANDALONE_HYPHEN_RE = re.compile(r"(?<!\w)-+(?!\w)")
 BODY_LINE = "360"
 SINGLE_LINE = "240"
 MARGIN_TOP_CM = 2
@@ -73,7 +95,7 @@ FIGURE_CAPTION_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 TABLE_OUT_RE = re.compile(rf"^Таблица (\d+)(?: {EN_DASH} .+)?$")
-FIGURE_OUT_RE = re.compile(rf"^Рис\. (\d+)(?: {EN_DASH} .+)?$")
+FIGURE_OUT_RE = re.compile(rf"^Рисунок (\d+)(?: {EN_DASH} .+)?$")
 HEADING_RE = re.compile(r"^(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$")
 LIST_RE = re.compile(r"^([ \t]*)([-*+]|\d{1,9}[.)])[ \t]+(.*)$")
 FENCE_RE = re.compile(r"^( {0,3})(`{3,}|~{3,})(.*)$")
@@ -91,10 +113,14 @@ ENTITIES = {
     "quot": '"',
     "apos": "'",
     "nbsp": "\u00a0",
+    "mdash": "\u2014",
+    "ndash": "\u2013",
+    "middot": "\u00B7",
+    "times": "\u00D7",
 }
 DEMOTED_IMAGE = (
     "Рисунок внутри списка или ячейки таблицы оставлен как текст. "
-    "Чтобы получить подпись «Рис. N – Название», поставьте рисунок отдельным абзацем: ![Название](файл.png)."
+    "Чтобы получить подпись «Рисунок N – Название», поставьте рисунок отдельным абзацем: ![Название](файл.png)."
 )
 
 
@@ -372,24 +398,25 @@ def configure_document(document) -> dict:
     styles = {"Normal": normal}
     for level in range(1, 7):
         heading = document.styles[f"Heading {level}"]
-        configure_style_font(heading, 14, bold=True, italic=False)
+        bold = level <= 2
+        italic = level >= 3
+        configure_style_font(heading, 14, bold=bold, italic=italic)
         configure_style_paragraph(
             heading,
-            align=WD_ALIGN_PARAGRAPH.LEFT,
+            align=WD_ALIGN_PARAGRAPH.CENTER if level == 1 else WD_ALIGN_PARAGRAPH.LEFT,
             line_twips=BODY_LINE,
-            first_indent=Cm(1.25),
+            first_indent=Cm(0) if level == 1 else Cm(1.25),
         )
         heading.paragraph_format.keep_with_next = True
         styles[f"Heading {level}"] = heading
         char_style = find_style(document, f"Heading {level} Char")
         if char_style is not None:
-            configure_style_font(char_style, 14, bold=True, italic=False)
+            configure_style_font(char_style, 14, bold=bold, italic=italic)
 
     specs = {
-        "TableCaption": (WD_ALIGN_PARAGRAPH.LEFT, BODY_LINE, 14, False),
-        "FigureCaption": (WD_ALIGN_PARAGRAPH.CENTER, BODY_LINE, 14, False),
+        "TableCaption": (WD_ALIGN_PARAGRAPH.LEFT, SINGLE_LINE, 14, False),
+        "FigureCaption": (WD_ALIGN_PARAGRAPH.CENTER, SINGLE_LINE, 12, False),
         "FigurePicture": (WD_ALIGN_PARAGRAPH.CENTER, SINGLE_LINE, 14, False),
-        "BlankLine": (WD_ALIGN_PARAGRAPH.LEFT, BODY_LINE, 14, False),
         "SourceCode": (WD_ALIGN_PARAGRAPH.LEFT, SINGLE_LINE, 12, False),
         "ListItem": (WD_ALIGN_PARAGRAPH.JUSTIFY, BODY_LINE, 14, False),
         "TableCell": (WD_ALIGN_PARAGRAPH.LEFT, SINGLE_LINE, 12, False),
@@ -414,6 +441,44 @@ def set_white_background(document) -> None:
         settings.append(OxmlElement("w:displayBackgroundShape"))
 
 
+def disable_hyphenation(document) -> None:
+    settings = document.settings.element
+    hyphen = settings.find(qn("w:autoHyphenation"))
+    if hyphen is None:
+        hyphen = OxmlElement("w:autoHyphenation")
+        settings.append(hyphen)
+    hyphen.set(qn("w:val"), "false")
+
+
+def suppress_hyphens(paragraph) -> None:
+    pPr = paragraph._p.get_or_add_pPr()
+    element = pPr.find(qn("w:suppressAutoHyphens"))
+    if element is None:
+        element = OxmlElement("w:suppressAutoHyphens")
+        pPr.append(element)
+    element.set(qn("w:val"), "true")
+
+
+def add_page_number(section) -> None:
+    section.different_first_page_header_footer = False
+    section.footer.is_linked_to_previous = False
+    paragraph = section.footer.paragraphs[0]
+    apply_paragraph_format(paragraph, align=WD_ALIGN_PARAGRAPH.CENTER, line_twips=SINGLE_LINE, first_indent=Cm(0))
+    set_paragraph_mark(paragraph, 14)
+    run = paragraph.add_run()
+    style_run(run, 14, bold=False, italic=False)
+    begin = OxmlElement("w:fldChar")
+    begin.set(qn("w:fldCharType"), "begin")
+    instruction = OxmlElement("w:instrText")
+    instruction.set(qn("xml:space"), "preserve")
+    instruction.text = " PAGE "
+    end = OxmlElement("w:fldChar")
+    end.set(qn("w:fldCharType"), "end")
+    run._r.append(begin)
+    run._r.append(instruction)
+    run._r.append(end)
+
+
 def configure_section(document) -> tuple:
     section = document.sections[0]
     section.page_width = Mm(210)
@@ -422,6 +487,8 @@ def configure_section(document) -> tuple:
     section.bottom_margin = Cm(MARGIN_BOTTOM_CM)
     section.left_margin = Cm(MARGIN_LEFT_CM)
     section.right_margin = Cm(MARGIN_RIGHT_CM)
+    disable_hyphenation(document)
+    add_page_number(section)
     content_width = section.page_width - section.left_margin - section.right_margin
     max_height = section.page_height - section.top_margin - section.bottom_margin - Cm(3)
     return content_width, max_height
@@ -475,18 +542,48 @@ def title_from_alt(alt: str) -> str:
     return extracted
 
 
-def format_table_caption(number: int, title: str) -> str:
+def normalize_typography(text: str) -> str:
+    text = text.translate(TYPO_TABLE)
+    return STANDALONE_HYPHEN_RE.sub(EN_DASH, text)
+
+
+def caption_title(title: str) -> str:
     title = re.sub(r"\s+", " ", title).strip()
+    if title.endswith("."):
+        title = title[:-1].rstrip()
+    if not title:
+        return ""
+    return title[:1].upper() + title[1:]
+
+
+def format_table_caption(number: int, title: str) -> str:
+    title = caption_title(title)
     if title:
         return f"Таблица {number} {EN_DASH} {title}"
     return f"Таблица {number}"
 
 
 def format_figure_caption(number: int, title: str) -> str:
-    title = re.sub(r"\s+", " ", title).strip()
+    title = caption_title(title)
     if title:
-        return f"Рис. {number} {EN_DASH} {title}"
-    return f"Рис. {number}"
+        return f"Рисунок {number} {EN_DASH} {title}"
+    return f"Рисунок {number}"
+
+
+def heading_segments(segments: list[Segment], *, upper: bool) -> list[Segment]:
+    prepared = [Segment(**{**segment.__dict__}) for segment in segments]
+    for segment in reversed(prepared):
+        if segment.kind == "text" and segment.text.strip():
+            text = segment.text.rstrip()
+            if text.endswith("."):
+                text = text[:-1].rstrip()
+            segment.text = text
+            break
+    if upper:
+        for segment in prepared:
+            if segment.kind == "text":
+                segment.text = segment.text.upper()
+    return prepared
 
 
 def can_open(text: str, index: int, char: str, length: int) -> bool:
@@ -1169,21 +1266,33 @@ def parse_markdown(text: str) -> tuple[list, list[str]]:
     return blocks, warnings
 
 
-def add_segments(paragraph, segments: list[Segment], size_pt: float, *, force_bold: bool | None = None) -> None:
+def add_segments(
+    paragraph,
+    segments: list[Segment],
+    size_pt: float,
+    *,
+    force_bold: bool | None = None,
+    force_italic: bool | None = None,
+) -> None:
     wrote = False
     for segment in segments:
         if segment.kind == "break":
             run = paragraph.add_run()
             bold = segment.bold if force_bold is None else force_bold
-            style_run(run, size_pt, bold=bold, italic=False)
+            italic = False if force_italic is None else force_italic
+            style_run(run, size_pt, bold=bold, italic=italic)
             run.add_break()
             wrote = True
             continue
         if segment.kind != "text" or segment.text == "":
             continue
-        run = paragraph.add_run(segment.text)
+        text = normalize_typography(segment.text)
+        if text == "":
+            continue
+        run = paragraph.add_run(text)
         bold = segment.bold if force_bold is None else force_bold
-        style_run(run, size_pt, bold=bold, italic=segment.italic, strike=segment.strike, vertical=segment.vertical)
+        italic = segment.italic if force_italic is None else force_italic
+        style_run(run, size_pt, bold=bold, italic=italic, strike=segment.strike, vertical=segment.vertical)
         wrote = True
     set_paragraph_mark(paragraph, size_pt, bold=bool(force_bold))
     return wrote
@@ -1344,64 +1453,49 @@ class Renderer:
         self.content_width = content_width
         self.max_height = max_height
         self.started = False
-        self.need_blank_before_text = False
         self.table_no = 0
         self.figure_no = 0
         self.warnings: list[str] = []
 
-    def add_blank(self) -> None:
-        paragraph = self.document.add_paragraph()
-        paragraph.style = self.styles["BlankLine"]
-        apply_paragraph_format(paragraph, align=WD_ALIGN_PARAGRAPH.LEFT, line_twips=BODY_LINE, first_indent=Cm(0))
-        set_paragraph_mark(paragraph, 14)
-        self.started = True
-
-    def before_text(self) -> None:
-        if self.need_blank_before_text:
-            self.add_blank()
-            self.need_blank_before_text = False
-
-    def before_float(self) -> None:
-        if not self.started:
-            return
-        self.add_blank()
-        self.need_blank_before_text = False
-
-    def after_float(self) -> None:
-        self.started = True
-        self.need_blank_before_text = True
-
-    def mark_text(self) -> None:
-        self.started = True
-        self.need_blank_before_text = False
-
     def emit_paragraph(self, block: ParagraphBlock) -> None:
         if not is_visible(block.segments):
             return
-        self.before_text()
         paragraph = self.document.add_paragraph()
         paragraph.style = self.styles["Normal"]
         apply_paragraph_format(paragraph, align=WD_ALIGN_PARAGRAPH.JUSTIFY, line_twips=BODY_LINE, first_indent=Cm(1.25))
         add_segments(paragraph, block.segments, 14)
-        self.mark_text()
+        self.started = True
 
     def emit_heading(self, block: HeadingBlock) -> None:
         if not is_visible(block.segments):
             return
-        self.before_text()
         level = min(max(block.level, 1), 6)
         paragraph = self.document.add_paragraph()
         paragraph.style = self.styles[f"Heading {level}"]
-        apply_paragraph_format(paragraph, align=WD_ALIGN_PARAGRAPH.LEFT, line_twips=BODY_LINE, first_indent=Cm(1.25))
+        centered = level == 1
+        apply_paragraph_format(
+            paragraph,
+            align=WD_ALIGN_PARAGRAPH.CENTER if centered else WD_ALIGN_PARAGRAPH.LEFT,
+            line_twips=BODY_LINE,
+            first_indent=Cm(0) if centered else Cm(1.25),
+        )
+        if centered and self.started:
+            paragraph.paragraph_format.page_break_before = True
         paragraph.paragraph_format.keep_with_next = True
+        suppress_hyphens(paragraph)
         set_outline(paragraph, level)
-        add_segments(paragraph, block.segments, 14, force_bold=True)
-        self.mark_text()
+        add_segments(
+            paragraph,
+            heading_segments(block.segments, upper=centered),
+            14,
+            force_bold=level <= 2,
+            force_italic=level >= 3,
+        )
+        self.started = True
 
     def emit_code(self, block: CodeBlock) -> None:
         if not block.lines:
             return
-        self.before_text()
         for line in block.lines:
             paragraph = self.document.add_paragraph()
             paragraph.style = self.styles["SourceCode"]
@@ -1410,39 +1504,35 @@ class Renderer:
                 add_segments(paragraph, [Segment("text", text=line)], 12)
             else:
                 set_paragraph_mark(paragraph, 12)
-        self.mark_text()
+        self.started = True
 
     def emit_list(self, block: ListBlock) -> None:
         if not block.items:
             return
-        self.before_text()
         counters: dict[int, int] = {}
         for item in block.items:
             level = min(item.level, 6)
             paragraph = self.document.add_paragraph()
             paragraph.style = self.styles["ListItem"]
-            text_cm = 1.25 + level * 0.75
             apply_paragraph_format(
                 paragraph,
                 align=WD_ALIGN_PARAGRAPH.JUSTIFY,
                 line_twips=BODY_LINE,
-                first_indent=Cm(-0.75),
-                left_indent=Cm(text_cm),
+                first_indent=Cm(1.25),
+                left_indent=Cm(level * 0.75),
             )
-            paragraph.paragraph_format.tab_stops.add_tab_stop(Cm(text_cm), WD_TAB_ALIGNMENT.LEFT)
             if item.ordered:
                 counters[level] = counters.get(level, 0) + 1
                 for key in [key for key in counters if key > level]:
                     del counters[key]
-                marker = f"{counters[level]}{item.suffix}\t"
+                marker = f"{counters[level]}) "
             else:
-                marker = f"{EN_DASH}\t"
+                marker = f"{EN_DASH} "
             style_run(paragraph.add_run(marker), 14, bold=False, italic=False)
             add_segments(paragraph, item.segments, 14)
-        self.mark_text()
+        self.started = True
 
     def emit_table(self, block: TableBlock) -> None:
-        self.before_float()
         self.table_no += 1
         title = block.title.strip()
         if not title:
@@ -1451,9 +1541,10 @@ class Renderer:
             )
         caption = self.document.add_paragraph()
         caption.style = self.styles["TableCaption"]
-        apply_paragraph_format(caption, align=WD_ALIGN_PARAGRAPH.LEFT, line_twips=BODY_LINE, first_indent=Cm(0))
+        apply_paragraph_format(caption, align=WD_ALIGN_PARAGRAPH.LEFT, line_twips=SINGLE_LINE, first_indent=Cm(0))
         caption.paragraph_format.keep_with_next = True
-        add_segments(caption, [Segment("text", text=format_table_caption(self.table_no, title))], 14)
+        suppress_hyphens(caption)
+        add_segments(caption, [Segment("text", text=format_table_caption(self.table_no, title))], 14, force_bold=False, force_italic=False)
         cols = len(block.aligns)
         table = self.document.add_table(rows=len(block.rows), cols=cols)
         table.style = "Table Grid"
@@ -1462,7 +1553,12 @@ class Renderer:
         for row_index, row in enumerate(block.rows):
             for col_index in range(cols):
                 segments = row[col_index] if col_index < len(row) else []
-                align = WD_ALIGN_PARAGRAPH.CENTER if row_index == 0 else ALIGN[block.aligns[col_index]]
+                if row_index == 0:
+                    align = WD_ALIGN_PARAGRAPH.CENTER
+                elif col_index == 0:
+                    align = WD_ALIGN_PARAGRAPH.LEFT
+                else:
+                    align = ALIGN[block.aligns[col_index]]
                 cell = table.cell(row_index, col_index)
                 paragraph = cell.paragraphs[0]
                 paragraph.style = self.styles["TableCell"]
@@ -1476,11 +1572,10 @@ class Renderer:
         tr_pr = table.rows[0]._tr.get_or_add_trPr()
         if tr_pr.find(qn("w:tblHeader")) is None:
             tr_pr.append(OxmlElement("w:tblHeader"))
-        self.after_float()
+        self.started = True
 
     def emit_figure(self, block: FigureBlock) -> None:
         path = resolve_image(block.url, self.base_dir)
-        self.before_float()
         self.figure_no += 1
         if not block.title.strip():
             self.warnings.append(
@@ -1500,9 +1595,16 @@ class Renderer:
             raise ConversionError(f"Не удалось вставить рисунок {path.name}: {exc}") from exc
         caption = self.document.add_paragraph()
         caption.style = self.styles["FigureCaption"]
-        apply_paragraph_format(caption, align=WD_ALIGN_PARAGRAPH.CENTER, line_twips=BODY_LINE, first_indent=Cm(0))
-        add_segments(caption, [Segment("text", text=format_figure_caption(self.figure_no, block.title))], 14)
-        self.after_float()
+        apply_paragraph_format(caption, align=WD_ALIGN_PARAGRAPH.CENTER, line_twips=SINGLE_LINE, first_indent=Cm(0))
+        suppress_hyphens(caption)
+        add_segments(
+            caption,
+            [Segment("text", text=format_figure_caption(self.figure_no, block.title))],
+            12,
+            force_bold=False,
+            force_italic=False,
+        )
+        self.started = True
 
     def emit(self, blocks: list) -> None:
         for block in blocks:
@@ -1553,7 +1655,15 @@ def check_rfonts(r_fonts, where: str, problems: list[str]) -> None:
         problems.append(f"{where}: нет {', '.join(sorted(missing))}")
 
 
-def check_run_rpr(rPr, size_half: str, where: str, problems: list[str], *, bold: bool | None = None) -> None:
+def check_run_rpr(
+    rPr,
+    size_half: str,
+    where: str,
+    problems: list[str],
+    *,
+    bold: bool | None = None,
+    italic: bool | None = None,
+) -> None:
     if rPr is None:
         problems.append(f"{where}: нет свойств шрифта")
         return
@@ -1573,7 +1683,11 @@ def check_run_rpr(rPr, size_half: str, where: str, problems: list[str], *, bold:
     if bold is True and not is_on(rPr, "b"):
         problems.append(f"{where}: заголовок не полужирный")
     if bold is False and is_on(rPr, "b"):
-        problems.append(f"{where}: подпись полужирная")
+        problems.append(f"{where}: полужирное начертание")
+    if italic is True and not is_on(rPr, "i"):
+        problems.append(f"{where}: заголовок не курсивный")
+    if italic is False and is_on(rPr, "i"):
+        problems.append(f"{where}: курсив")
 
 
 def spacing_attrs(pPr) -> tuple[str | None, str | None, str | None, str | None]:
@@ -1652,8 +1766,44 @@ def has_drawing(paragraph) -> bool:
     return bool(paragraph._p.xpath(".//*[local-name()='drawing' or local-name()='pict']"))
 
 
-def verify_style_font(style, size_half: str, *, bold: bool, where: str, problems: list[str]) -> None:
-    check_run_rpr(style.element.find(qn("w:rPr")), size_half, where, problems, bold=bold)
+def verify_style_font(style, size_half: str, *, bold: bool, italic: bool, where: str, problems: list[str]) -> None:
+    check_run_rpr(style.element.find(qn("w:rPr")), size_half, where, problems, bold=bold, italic=italic)
+
+
+def alignment_value(pPr) -> str | None:
+    jc = None if pPr is None else pPr.find(qn("w:jc"))
+    if jc is None:
+        return None
+    return jc.get(qn("w:val"))
+
+
+def has_page_break(paragraph) -> bool:
+    pPr = paragraph._p.find(qn("w:pPr"))
+    if pPr is None:
+        return False
+    element = pPr.find(qn("w:pageBreakBefore"))
+    if element is None:
+        return False
+    value = element.get(qn("w:val"))
+    if value is None:
+        return True
+    return value.lower() not in {"0", "false", "off"}
+
+
+FORBIDDEN_TYPO = "\u2014\u2015\u00b7\u22c5\u2219\u00d7\u2715"
+
+
+def expect_plain_typography(text: str, where: str, problems: list[str]) -> None:
+    if any(char in text for char in FORBIDDEN_TYPO):
+        problems.append(f"{where}: длинное тире или знак умножения")
+    if STANDALONE_HYPHEN_RE.search(text):
+        problems.append(f"{where}: дефис стоит вместо тире")
+
+
+def expect_alignment(pPr, expected: str, where: str, problems: list[str]) -> None:
+    actual = alignment_value(pPr)
+    if actual != expected:
+        problems.append(f"{where}: выравнивание {actual}, ожидалось {expected}")
 
 
 def verify_normal_and_defaults(document, problems: list[str]) -> None:
@@ -1668,11 +1818,11 @@ def verify_normal_and_defaults(document, problems: list[str]) -> None:
         problems.append("стиль Normal: нет выравнивания по ширине")
     if pPr is not None and pPr.find(qn("w:contextualSpacing")) is not None:
         problems.append("стиль Normal: включён интервал между абзацами одного стиля")
-    verify_style_font(normal, "28", bold=False, where="стиль Normal", problems=problems)
+    verify_style_font(normal, "28", bold=False, italic=False, where="стиль Normal", problems=problems)
 
     defaults = document.styles.element.find(qn("w:docDefaults"))
     default_rPr = defaults.find(qn("w:rPrDefault")).find(qn("w:rPr"))
-    check_run_rpr(default_rPr, "28", "шрифт документа", problems, bold=False)
+    check_run_rpr(default_rPr, "28", "шрифт документа", problems, bold=False, italic=False)
     default_pPr = defaults.find(qn("w:pPrDefault")).find(qn("w:pPr"))
     expect_spacing(default_pPr, BODY_LINE, "абзац документа", problems)
     _left, _right, first, _hanging = indent_attrs(default_pPr)
@@ -1682,12 +1832,32 @@ def verify_normal_and_defaults(document, problems: list[str]) -> None:
     for level in range(1, 7):
         heading = document.styles[f"Heading {level}"]
         heading_pPr = heading.element.find(qn("w:pPr"))
-        expect_spacing(heading_pPr, BODY_LINE, f"стиль Heading {level}", problems)
-        expect_first_line(heading_pPr, f"стиль Heading {level}", problems)
-        verify_style_font(heading, "28", bold=True, where=f"стиль Heading {level}", problems=problems)
+        where = f"стиль Heading {level}"
+        expect_spacing(heading_pPr, BODY_LINE, where, problems)
+        if level == 1:
+            expect_no_indent(heading_pPr, where, problems)
+            expect_alignment(heading_pPr, "center", where, problems)
+        else:
+            expect_first_line(heading_pPr, where, problems)
+            expect_alignment(heading_pPr, "left", where, problems)
+        verify_style_font(
+            heading,
+            "28",
+            bold=level <= 2,
+            italic=level >= 3,
+            where=where,
+            problems=problems,
+        )
         char_style = find_style(document, f"Heading {level} Char")
         if char_style is not None:
-            verify_style_font(char_style, "28", bold=True, where=f"стиль Heading {level} Char", problems=problems)
+            verify_style_font(
+                char_style,
+                "28",
+                bold=level <= 2,
+                italic=level >= 3,
+                where=f"стиль Heading {level} Char",
+                problems=problems,
+            )
 
 
 def verify_flow(items: list[tuple[str, object]], problems: list[str]) -> None:
@@ -1695,25 +1865,19 @@ def verify_flow(items: list[tuple[str, object]], problems: list[str]) -> None:
     for kind, obj in items:
         names.append(style_name(obj) if kind == "p" else "TABLE")
 
-    def float_end(index: int) -> bool:
-        return names[index] in {"TABLE", "FigureCaption"}
-
-    def float_start(index: int) -> bool:
-        return names[index] in {"TableCaption", "FigurePicture"}
-
     table_numbers = []
     figure_numbers = []
+    seen_body = False
     for index, name in enumerate(names):
         if name == "BlankLine":
-            if index == 0 or index == len(names) - 1:
-                problems.append("пустая строка в начале или в конце документа")
-            if index > 0 and names[index - 1] == "BlankLine":
-                problems.append("две пустые строки подряд")
-            prev_ok = index > 0 and float_end(index - 1)
-            next_ok = index + 1 < len(names) and float_start(index + 1)
-            if not prev_ok and not next_ok:
-                problems.append("пустая строка не отделяет таблицу или рисунок")
-        elif name == "TableCaption":
+            problems.append("лишняя пустая строка")
+        elif heading_level(name) == 1:
+            paragraph = items[index][1]
+            if seen_body and not has_page_break(paragraph):
+                problems.append("заголовок первого уровня не с новой страницы")
+            if not seen_body and has_page_break(paragraph):
+                problems.append("разрыв страницы перед началом документа")
+        if name == "TableCaption":
             paragraph = items[index][1]
             match = TABLE_OUT_RE.fullmatch(paragraph.text.strip())
             if not match:
@@ -1737,6 +1901,8 @@ def verify_flow(items: list[tuple[str, object]], problems: list[str]) -> None:
         elif name == "TABLE":
             if index == 0 or names[index - 1] != "TableCaption":
                 problems.append("перед таблицей нет подписи")
+        if name != "BlankLine":
+            seen_body = True
 
     if table_numbers != list(range(1, len(table_numbers) + 1)):
         problems.append(f"номера таблиц: {table_numbers}")
@@ -1749,6 +1915,7 @@ def verify_paragraph(paragraph, problems: list[str], index: int, *, only_empty: 
     pPr = paragraph._p.find(qn("w:pPr"))
     where = f"абзац {index} ({name})"
     level = heading_level(name)
+    expect_plain_typography(paragraph.text, where, problems)
     if name == "BlankLine":
         if paragraph.text.strip() or has_drawing(paragraph):
             problems.append(f"{where}: пустая строка содержит текст")
@@ -1764,28 +1931,43 @@ def verify_paragraph(paragraph, problems: list[str], index: int, *, only_empty: 
         if jc is None or jc.get(qn("w:val")) != "center":
             problems.append(f"{where}: рисунок не по центру")
     elif name == "TableCaption":
-        expect_spacing(pPr, BODY_LINE, where, problems)
+        expect_spacing(pPr, SINGLE_LINE, where, problems)
         expect_no_indent(pPr, where, problems)
-        jc = None if pPr is None else pPr.find(qn("w:jc"))
-        if jc is None or jc.get(qn("w:val")) != "left":
-            problems.append(f"{where}: подпись таблицы не слева")
+        expect_alignment(pPr, "left", where, problems)
+        if paragraph.text.strip().endswith("."):
+            problems.append(f"{where}: точка в конце подписи")
     elif name == "FigureCaption":
-        expect_spacing(pPr, BODY_LINE, where, problems)
+        expect_spacing(pPr, SINGLE_LINE, where, problems)
         expect_no_indent(pPr, where, problems)
-        jc = None if pPr is None else pPr.find(qn("w:jc"))
-        if jc is None or jc.get(qn("w:val")) != "center":
-            problems.append(f"{where}: подпись рисунка не по центру")
+        expect_alignment(pPr, "center", where, problems)
+        if paragraph.text.strip().endswith("."):
+            problems.append(f"{where}: точка в конце подписи")
     elif name == "SourceCode":
         expect_spacing(pPr, SINGLE_LINE, where, problems)
         expect_no_indent(pPr, where, problems)
     elif name == "ListItem":
         expect_spacing(pPr, BODY_LINE, where, problems)
-        _left, _right, _first, hanging = indent_attrs(pPr)
-        if hanging in {None, "0"}:
-            problems.append(f"{where}: у списка нет выступа")
+        _left, right, first, hanging = indent_attrs(pPr)
+        if first != FIRST_LINE_TWIPS or right not in {"0", None} or hanging not in {None, "0"}:
+            problems.append(f"{where}: перечисление без абзацного отступа 1,25 см")
+        if not re.match(rf"^(?:{EN_DASH}|\d+\)) ", paragraph.text):
+            problems.append(f"{where}: маркер не тире и не «1)»")
     elif level is not None:
         expect_spacing(pPr, BODY_LINE, where, problems)
-        expect_first_line(pPr, where, problems)
+        if level == 1:
+            expect_no_indent(pPr, where, problems)
+            expect_alignment(pPr, "center", where, problems)
+            heading_text = paragraph.text.strip()
+            if heading_text != heading_text.upper():
+                problems.append(f"{where}: заголовок первого уровня не прописными")
+        else:
+            expect_first_line(pPr, where, problems)
+            expect_alignment(pPr, "left", where, problems)
+        if paragraph.text.strip().endswith("."):
+            problems.append(f"{where}: точка в конце заголовка")
+        hyphen = None if pPr is None else pPr.find(qn("w:suppressAutoHyphens"))
+        if hyphen is None or (hyphen.get(qn("w:val")) or "true").lower() in {"0", "false", "off"}:
+            problems.append(f"{where}: в заголовке разрешён перенос")
         outline = None if pPr is None else pPr.find(qn("w:outlineLvl"))
         if outline is None or outline.get(qn("w:val")) != str(level - 1):
             problems.append(f"{where}: неверный уровень заголовка")
@@ -1804,12 +1986,30 @@ def verify_paragraph(paragraph, problems: list[str], index: int, *, only_empty: 
     else:
         problems.append(f"{where}: неожиданный стиль")
 
-    size = "24" if name == "SourceCode" else "28"
-    bold = True if level is not None else False if name in {"TableCaption", "FigureCaption"} else None
+    if name in {"SourceCode", "FigureCaption"}:
+        size = "24"
+    else:
+        size = "28"
+    if level is not None:
+        bold = level <= 2
+        italic = level >= 3
+    elif name in {"TableCaption", "FigureCaption"}:
+        bold = False
+        italic = False
+    else:
+        bold = None
+        italic = None
     for run_index, run in enumerate(paragraph.runs, start=1):
         if run.text == "" and not has_drawing(paragraph):
             continue
-        check_run_rpr(run._element.find(qn("w:rPr")), size, f"{where}, фрагмент {run_index}", problems, bold=bold)
+        check_run_rpr(
+            run._element.find(qn("w:rPr")),
+            size,
+            f"{where}, фрагмент {run_index}",
+            problems,
+            bold=bold,
+            italic=italic,
+        )
 
 
 def verify_table(table, problems: list[str], index: int, content_width) -> None:
@@ -1849,12 +2049,15 @@ def verify_table(table, problems: list[str], index: int, content_width) -> None:
             for paragraph in cell.paragraphs:
                 pPr = paragraph._p.find(qn("w:pPr"))
                 cell_where = f"{where}, ячейка {row_index + 1}.{cell_index + 1}"
+                expect_plain_typography(paragraph.text, cell_where, problems)
                 expect_spacing(pPr, SINGLE_LINE, cell_where, problems)
                 expect_no_indent(pPr, cell_where, problems)
                 jc = None if pPr is None else pPr.find(qn("w:jc"))
                 align = None if jc is None else jc.get(qn("w:val"))
                 if row_index == 0 and align != "center":
                     problems.append(f"{cell_where}: голова не по центру")
+                elif row_index > 0 and cell_index == 0 and align != "left":
+                    problems.append(f"{cell_where}: заголовок строки не слева")
                 elif row_index > 0 and align not in {"left", "center", "right"}:
                     problems.append(f"{cell_where}: выравнивание {align}")
                 for run in paragraph.runs:
@@ -1863,9 +2066,35 @@ def verify_table(table, problems: list[str], index: int, content_width) -> None:
                     check_run_rpr(run._element.find(qn("w:rPr")), "24", cell_where, problems)
 
 
+def verify_page_number(document, problems: list[str]) -> None:
+    section = document.sections[0]
+    if section.different_first_page_header_footer:
+        problems.append("номер снят с первой страницы, хотя титульного листа нет")
+    footer = section.footer.paragraphs
+    if len(footer) != 1:
+        problems.append(f"в нижнем колонтитуле абзацев: {len(footer)}")
+        return
+    paragraph = footer[0]
+    pPr = paragraph._p.find(qn("w:pPr"))
+    expect_alignment(pPr, "center", "номер страницы", problems)
+    expect_no_indent(pPr, "номер страницы", problems)
+    instructions = paragraph._p.xpath(".//*[local-name()='instrText']")
+    fields = [element.text or "" for element in instructions]
+    if fields != [" PAGE "]:
+        problems.append(f"номер страницы: {fields!r}")
+    if "." in paragraph.text:
+        problems.append("в номере страницы есть точка")
+    for run in paragraph.runs:
+        check_run_rpr(run._element.find(qn("w:rPr")), "28", "номер страницы", problems, bold=False, italic=False)
+    hyphen = document.settings.element.find(qn("w:autoHyphenation"))
+    if hyphen is None or (hyphen.get(qn("w:val")) or "").lower() not in {"0", "false", "off"}:
+        problems.append("автоперенос не выключен")
+
+
 def verify(document) -> list[str]:
     problems: list[str] = []
     verify_normal_and_defaults(document, problems)
+    verify_page_number(document, problems)
     section = document.sections[0]
     width_cm = section.page_width.cm
     height_cm = section.page_height.cm
